@@ -1,0 +1,28 @@
+{
+  "name": "adversarial-review",
+  "owner": {
+    "name": "mcarlssen",
+    "url": "https://github.com/mcarlssen"
+  },
+  "metadata": {
+    "description": "Adversarial multi-agent code review for Claude Code.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "adversarial-review",
+      "source": "./",
+      "description": "Adversarial, multi-agent review of an uncommitted diff: parallel specialist reviewers, then a refutation pass that tries to disprove every finding so only real, risk-scored issues survive.",
+      "version": "1.0.0",
+      "license": "MIT",
+      "category": "code-review",
+      "keywords": [
+        "code-review",
+        "security",
+        "adversarial",
+        "pre-commit",
+        "multi-agent"
+      ]
+    }
+  ]
+}

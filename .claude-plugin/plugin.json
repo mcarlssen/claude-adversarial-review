@@ -1,0 +1,18 @@
+{
+  "name": "adversarial-review",
+  "description": "Adversarial, multi-agent review of an uncommitted diff: parallel specialist reviewers, then a refutation pass that tries to disprove every finding so only real, risk-scored issues survive.",
+  "version": "1.0.0",
+  "author": {
+    "name": "mcarlssen"
+  },
+  "homepage": "https://github.com/mcarlssen/adversarial-review",
+  "repository": "https://github.com/mcarlssen/adversarial-review",
+  "license": "MIT",
+  "keywords": [
+    "code-review",
+    "security",
+    "adversarial",
+    "pre-commit",
+    "multi-agent"
+  ]
+}
