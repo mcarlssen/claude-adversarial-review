@@ -5,8 +5,8 @@
   "author": {
     "name": "mcarlssen"
   },
-  "homepage": "https://github.com/mcarlssen/adversarial-review",
-  "repository": "https://github.com/mcarlssen/adversarial-review",
+  "homepage": "https://github.com/mcarlssen/claude-adversarial-review",
+  "repository": "https://github.com/mcarlssen/claude-adversarial-review",
   "license": "MIT",
   "keywords": [
     "code-review",

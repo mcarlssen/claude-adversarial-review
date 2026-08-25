@@ -15,7 +15,7 @@ hook. Fixing what it finds is a separate, opt-in step.
 ## Install
 
 ```
-/plugin marketplace add mcarlssen/adversarial-review
+/plugin marketplace add mcarlssen/claude-adversarial-review
 /plugin install adversarial-review
 ```
 
