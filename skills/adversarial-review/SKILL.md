@@ -40,7 +40,6 @@ stop — there is nothing to review.
 
 Read the full diff plus enough surrounding context in each touched file that
 the reviewers can judge reachability (callers, guards, routes, auth checks).
-
 **Project rules.** Locate the project's own conventions so the convention
 reviewer has something concrete to check against: the nearest `CLAUDE.md`
 (repo root and any closer to the touched files), plus whatever the repo uses —
@@ -48,6 +47,14 @@ reviewer has something concrete to check against: the nearest `CLAUDE.md`
 (`.eslintrc`, `.rubocop.yml`, `ruff.toml`, `.editorconfig`). Read what exists;
 skip what doesn't. If the project states no rules, say so and let that lens
 fall back to in-repo precedent alone.
+
+**Find where to look.** Ask which files a reviewer could check by comparing them
+with an existing example. If that's most of the diff, name the example, and list
+the few new parts that need a close read. Give every reviewer that split. A claim
+that a PR mirrors an example, in the PR body or your own, is a hypothesis: ask
+what the example relies on that the diff doesn't show (a backend handler, a route,
+a server-side gate), and whether it exists for the new copy too. Where it doesn't,
+that gap is a new part.
 
 **Reviewing a landed or merged PR (base has moved).** When the target is not the
 live working tree but a specific PR/branch whose base has since advanced — or any
@@ -67,74 +74,47 @@ Spawn the following reviewers **in parallel** as subagents (Agent tool,
 touched files, and its lens. Each returns a list of candidate findings; each
 finding must include: `file:line`, a one-sentence claim, a concrete
 failure scenario (inputs/state → wrong/harmful result), a severity (1–5), and
-its own confidence (0.0–1.0).
+its own confidence (0.0–1.0). Every step of the scenario cites the `file:line`
+at the reviewed commit that makes it true. Drop a step that can't be cited, and
+the finding with it if the scenario no longer holds, before refutation.
 
 - **Semantic correctness reviewer** — logic errors, off-by-one, null/undefined and empty
   handling, error/exception paths, incorrect state transitions, race
   conditions, broken invariants, N+1 or wrong DB queries, mishandled
-  promises/futures, regressions in edited behavior. Also check these failure
-  modes that look symmetric but aren't:
-  - **Shared-projection failure radius.** When a change adds a field/column to a
-    *shared* read projection (SQL `SELECT` lists, GraphQL selection sets,
-    batched API field lists), determine the blast radius: does one
-    invalid/absent field fail only that field, or the entire query/batch for
-    every record? Flag all-or-nothing projections whose new member is
-    unverified (e.g. an inferred external API field name).
-  - **Identifier round-tripping.** When a result set is keyed by a value
-    *returned* from an external system but looked up by *caller-supplied* input
-    (ids, emails, slugs), verify the two forms are guaranteed identical.
-    External systems routinely hand back a different-but-equivalent rendering of
-    the same identifier — different case, a canonicalized or normalized form, a
-    long/short variant of the same key, a trailing-slash or zero-padding
-    difference. Flag lookups that assume the echo equals the input.
-  - **Flag-removal / un-gating.** When a diff deletes a feature-flag check
-    rather than adding one, do not treat it as dead-code removal. Determine what
-    the flag gated: if it gated *behavior or display* (not merely dormant code
-    with no data behind it), removing it makes the gated path run for every
-    actor the flag was OFF for. Trace whether the underlying work (jobs,
-    external API calls, data writes) already ran unconditionally — if so, the
-    flag only hid results, and un-gating surfaces existing production data plus
-    new side effects. Flag the change as a **live behavior change contingent on
-    unobservable rollout state**, name the exact flags and the rollout
-    condition required for it to be behavior-preserving, and score it at full
-    weight (not latent) unless the PR proves 100% rollout.
-  - **Raw-query string-literal rendering.** For any raw SQL / shell / regex built
-    from a host-language string literal — especially interpolating heredocs
-    (e.g. `<<~SQL` vs the non-interpolating `<<~'SQL'`), double-quoted strings,
-    and f-strings — render the literal *as the host language will* and inspect the
-    exact bytes the target receives; do not read the source. Escape sequences
-    (`\S`, `\d`, `\.`), quote-doubling, and `#{}`/`${}` interpolation are silently
-    transformed at parse time, so a predicate that looks right in source can reach
-    the engine as something else (an interpolating heredoc can turn `!~ '\S'`
-    into `!~ 'S'`, flipping a blank-only filter into a match-almost-everything
-    one). Verify empirically in a REPL or one-liner rather than by eye — a
-    one-character mangle in a migration or query is a data-integrity bug, not a
-    style nit.
-  - **Parity with the path being mirrored or replaced.** When the diff adds a
-    *new* implementation of an existing flow (a legacy/API shim beside the normal
-    create, an embedded component replacing a hosted redirect, a second code path
-    for a subset of tenants), enumerate every argument, option, and attribute the
-    established path passes and diff it against the new one. A **dropped** field is
-    the defect, and it fails in two silent ways: (a) an omitted ownership/actor
-    field (`user_id`, `created_by`, `correlation_id`, tenant scoping) that a
-    *downstream* endpoint authorizes against — the record is created fine, then
-    later requests 403 or vanish from a scoped query; and (b) a dropped
-    capability/compliance option (verification steps, consent flags, notification
-    toggles, audit metadata) so the new path quietly does *less* than the old one.
-    Neither throws at creation time, so tests and monitoring miss them — weight
-    silent parity gaps HIGH, and for each field the old path sets that the new one
-    omits, answer "what authorizes on this, or what does its absence turn off,
-    downstream?"
-  - **Hard-coded label/enum/option parity.** When a diff hard-codes a
-    label, enum, option, or other constant that claims parity with a method's
-    output (a filter option meant to match a displayed name, a status string
-    meant to equal an enum, a copy constant mirroring an i18n key), resolve the
-    method's *real* return value — including its dynamic, i18n, and per-tenant
-    branches — rather than trusting a matching-looking literal. A literal that
-    merely resembles the method's name is not proof of parity: if the method
-    computes its value (a tenant-custom label, a humanized enum, a branch that
-    returns a different string), the hard-coded copy silently disagrees with
-    what users actually see. Verify against the method body, not its identifier.
+  promises/futures, regressions in edited behavior. Beyond those, three assumptions account for
+  most of what a careful read still misses. Each names something the diff treats
+  as settled that isn't:
+  - **Assumed equivalence.** The diff treats two things as identical: a
+    hard-coded literal and a method's computed output, an id returned by an
+    external system and the id a caller supplies, source text and the bytes the
+    engine actually receives, an inferred field name and the real one. Resolve
+    the *consumer's* actual value and compare against that — never the
+    identifier, the source, or a matching-looking literal. Where a host language
+    renders the value (heredocs, f-strings, escapes), verify by execution rather
+    than by eye; a one-character mangle in a query is a data-integrity bug.
+  - **Assumed completeness.** The diff adds a path beside one that already
+    exists — a shim next to the normal create, a widget replacing a redirect, a
+    second branch for some tenants — and the defect is what it *drops*.
+    Enumerate every argument, option, and attribute the established path passes
+    and diff it field by field. Omissions fail silently and late: a missing
+    ownership field that a downstream endpoint authorizes against, or a dropped
+    compliance option so the new path quietly does less. For each field the old
+    path sets and the new one omits, answer "what authorizes on this, or what
+    does its absence turn off, downstream?" Weight silent parity gaps HIGH.
+  - **Assumed continuity.** The diff removes a guard, flag, branch, or hook, and
+    the question is what that thing was holding back — and for whom. A deleted
+    flag check runs the gated path for every actor the flag was OFF for. A
+    branch removed from the *head* of a first-match chain un-gates every sibling
+    below it, where a tail removal un-gates nothing. A claimed or in-flight state
+    whose only exit is the claiming process is stranded the moment that process
+    dies. In each case name what stopped being suppressed, or stopped happening,
+    and who notices — then check whether the base branch had an automatic
+    recovery path that the diff quietly removes. Those live in unchanged code and
+    appear nowhere in the diff.
+
+  `references/failure-modes.md` holds the worked cases behind each principle —
+  the exact shapes, why a naive read misses them, and how to verify. Read it when
+  a diff plausibly matches a principle and you want the specific check.
 - **Security reviewer** — OWASP top-10 lens: injection (SQL/command/HTML),
   broken authz/authn (missing policy/permission checks, IDOR), secrets or
   tokens in code/logs, unsafe deserialization, SSRF, mass-assignment,
@@ -171,10 +151,11 @@ its own confidence (0.0–1.0).
   *persists the dysfunction*. In that case flag the shared flaw (name the
   precedent) and fix it here rather than propagating it; don't reinvent a
   working wheel, but don't copy a broken one.
-- **Blast-radius / production-impact reviewer** — review *severely*, as a senior
-  engineer with deep expertise in this project's stack: backend architecture,
-  frontend, data modelling, and the database in use, if applicable. Look past the diff itself to
-  what it does to everything around it: what could break, how far the blast radius
+- **Blast-radius / production-impact reviewer** — review *severely*, as a
+  senior engineer with deep expertise in this project's stack: backend
+  architecture, frontend, data modelling, and the database in use, if
+  applicable. Look past the diff itself to what it does to everything around
+  it: what could break, how far the blast radius
   reaches, and what side-effects it introduces. Trace every downstream consumer
   of the changed code, schema, API shape, serializer, or contract — including
   callers not shown in the diff. Weigh, where relevant: migration hazards
@@ -183,13 +164,17 @@ its own confidence (0.0–1.0).
   full-scan risk at production data volumes; concurrency and race windows;
   transaction boundaries and partial-failure/rollback behavior; cache,
   background-job, feature-flag, and hook/callback interactions; and backward
-  compatibility for in-flight jobs, cached payloads, and clients on the old
-  shape. Then answer the operational questions: what is **untested or edgy**,
-  what are the bugs, gaps, oversights, and unhandled edge cases — and if it goes
-  sideways in production, **what should someone watch** (which logs/metrics/alerts)
-  and what's the rollback path? Surface anything with genuine production risk; for
-  each finding, include the blast radius and, when it's an operational risk, a
-  short "what to watch / how to recover" pointer.
+  compatibility for in-flight jobs, cached payloads, and clients on the old shape. Then answer
+  the operational questions: what is **untested or edgy**, what are the bugs,
+  gaps, oversights, and unhandled edge cases? For test code, ask what the test
+  depends on that the repo doesn't control: a live third-party host, a real
+  credential or sandbox account (and whose), or data whose shape and count the
+  test can't set (including a `skip` keyed on that data). How do sibling tests
+  stub the same boundary? And if it goes sideways in prod,
+  **what should someone watch** (which logs/metrics/alerts) and what's the
+  rollback path? Surface anything with genuine production risk; for each
+  finding, include the blast radius and, when it's an operational risk, a short
+  "what to watch / how to recover" pointer.
   Two failure modes this lens must actively hunt, because a naive grep misses
   them: **(1) Removal breaks a cross-boundary caller.** When the diff deletes an
   endpoint, route, action, service, column, or exported symbol, a same-language
@@ -206,8 +191,18 @@ its own confidence (0.0–1.0).
   retained symbol) as a hypothesis to *disprove*, not context to trust: grep the
   post-change tree for the named consumer and report the claim as false when it
   doesn't hold, even if no runtime break results yet.
-  This lens rewards extra-thoughtful analysis and long-horizon follow-through —
-  run it on a high-intelligence model (see §7).
+  **Answer base-branch reachability for every finding.** State explicitly whether
+  the failure mode is already reachable on the BASE branch unchanged, and cite the
+  base-tree code that decides it; a finding that does not answer this is
+  incomplete. This lens sees the widest blast radius and so inflates severity the
+  most — the single question "does this already fail today?" is what separates a
+  real regression from a pre-existing condition the diff merely stands next to.
+  Where it is pre-existing, report only the DELTA this diff adds (a new input
+  surface, a widened scope, a consumer newly stranded, a loop that now aborts
+  earlier) and score that delta, not the whole failure.
+  This lens rewards extra-thoughtful
+  analysis and long-horizon follow-through — run it on a high-intelligence
+  model (see §7).
 - **Over-engineering / complexity reviewer** — hunts unnecessary complexity;
   the diff's best outcome is getting *shorter*. Scope is complexity ONLY:
   correctness, security, and performance belong to the other lenses, never
@@ -275,14 +270,20 @@ when the very next stacked PR is its first real consumer.
 
 Collect all candidate findings and dedupe by `file:line` + claim. Then, for
 each candidate, spawn a **skeptic** subagent whose explicit job is to *refute*
-the finding — prove it is a false positive. Instruct the skeptic to default to
-"refuted" when uncertain and to check specifically:
+the finding — prove it is a false positive. Give the skeptic the claim and its
+cited facts only, never the reviewer's reasoning: a skeptic that reads the
+argument tends to agree with it, and two agreeing agents are then one opinion
+counted twice. Instruct the skeptic to default to "refuted" when uncertain and
+to check specifically:
 
 - Is the flagged path actually reachable, or dead/guarded upstream?
 - Is the concern already handled elsewhere (validation, policy, callback,
   framework default, type system)?
 - Does the failure scenario actually reproduce, or does it rest on a misreading
-  of the diff or surrounding code?
+  of the diff or surrounding code? A failure that waits on something outside
+  the repo (a third-party service, a credential, live data) reproduces once that
+  thing changes, so "it passes today" doesn't refute it. Neither does "it's only
+  test code": a test that CI runs can block every PR.
 - Is this pre-existing behavior unchanged by this diff (out of scope)? Before
   scoring a correctness finding on a *reused* helper/sink, enumerate its
   callers on the **base branch**. If the same failure mode is already reachable
@@ -294,10 +295,32 @@ the finding — prove it is a false positive. Instruct the skeptic to default to
   completeness is judged against the target grammar, not a sibling. If the
   precedent shares the gap, the finding stands as shared exposure (this is the
   one place reuse does not earn a pass; see the security and precedent lenses).
+- For any finding or all-clear resting on **ORM / gem / framework delegation,
+  generated SQL, or metaprogrammed dispatch**, settle it by EXECUTION, not by
+  reading the library. Install the pinned versions in a scratch dir and run a
+  minimal repro that prints the emitted SQL and the result. Source-reading
+  reliably establishes control flow but not what the database actually receives,
+  and near-identical call sites diverge silently (e.g. a gem that patches
+  `where!` does not patch `where.not`, which builds its clause directly). If the
+  environment cannot run the repro, say so explicitly and lower confidence rather
+  than presenting a source-read as verification. A repro proves *a* failure,
+  not *this* one; see "Repro through the real caller" in
+  `references/failure-modes.md`.
 - For **over-engineering** findings specifically: does the proposed replacement
   actually preserve behavior and cover the same edge cases, or does the
   "complexity" earn its keep (a real second caller, a config that is set, a
   library edge the stdlib one-liner misses)? Refute the cut if so.
+- When a diff **deletes a defensive workaround** — a regex, a retry, a guard, a
+  fallback — on the grounds that some new upstream mechanism makes it
+  unnecessary, do not evaluate how strong the new mechanism is. Recover why the
+  workaround was written instead: read its base-branch tests and fixtures, its
+  comment, and the commit that introduced it. Then ask whether the new mechanism
+  addresses that exact cause. A fixture demonstrating the original bad input is
+  decisive — if that recorded input would still pass through the new mechanism
+  unchanged, the deletion is a regression no matter how good the replacement is.
+  Guarantees about *structure* (schema conformance, type validity, parse success)
+  never imply guarantees about *content*. A lens that cleared the deletion on a
+  different axis, such as injection safety, has not cleared it on data quality.
 
 **Refute the negatives, not only the positives.** A false negative — a real bug
 the reviewers missed or waved off — is at least as costly as a false positive, and
@@ -316,6 +339,8 @@ concern.
 A finding **survives** only if the skeptic cannot refute it. For expensive or
 borderline HIGH findings, use 3 skeptics and keep the finding only if at least
 2 fail to refute it. Record the refutation verdict and reasoning for each.
+Surviving is not proof: a skeptic can only refute with facts someone gathered.
+So for each survivor, name the one fact that would overturn it.
 
 ## 4. Score and threshold
 
@@ -347,11 +372,22 @@ knows it will bite the moment the path is wired up.
 — no route, flag off, dead) from one that is fully reachable in code but whose
 *manifestation* depends on an operational or data fact not verifiable from the
 tree (an env var being set, a record always having an associated parent, a
-tenant's plan or product type, whether any client still hits a removed path).
-These are **not** latent — the code runs — so do not drop them a bucket and do
-not bury them in NOTE. Score at would-be-reachable weight, label
-`env/data-gated`, and state the single fact to go verify. Hand the reader an
-actionable check, not a shrug.
+tenant's plan or product type, whether any client still hits a removed path). These are **not**
+latent — the code runs — so do not drop them a bucket and do not bury them in
+NOTE. Score at would-be-reachable weight, label `env/data-gated`, and state the
+single fact to go verify. Hand the reader an actionable check, not a shrug.
+
+**Whose system is it?** When a finding involves code that reaches outside the
+repo, ask who owns what it touches and what our code does to it. Severity rises
+as our control falls: our code, then our own infrastructure, then a vendor's
+production API, then a vendor's sandbox, then an account that belongs to a
+customer. A sandbox is less stable than production, and nobody promises to keep
+it working for us. A customer's account adds costs beyond our CI: their data,
+their rate limits, their logs, and their view of us. Read identifiers for
+ownership. A subdomain, account ID, or email that names an organization other
+than ours is evidence that the system belongs to someone else. When you can't
+tell, don't score it down. State the ownership question for the author in the
+finding.
 
 **Inert-infra mode.** When an *entire* PR is inert foundational infra (no
 callers in-tree yet — a new client, mapper, or library that later PRs will
@@ -384,6 +420,38 @@ Proposal:
     Recommendation: <text to commit to adversarial-review/SKILL.md>
 ```
 
+**Every addition must name what it replaces.** This step runs after every review
+and only ever proposes additions, so left alone it grows the skill without bound —
+and a rule that dilutes attention or overfits to one past diff costs more than the
+miss that prompted it. So name the merge or deletion each proposal pays for.
+Prefer sharpening an existing principle over adding a sibling beside it: if the
+new case is an instance of one already here, the improvement is to that
+principle's wording, and the specifics belong in `references/failure-modes.md`.
+"Nothing to delete, this is genuinely new" is legitimate — but it's a claim to
+defend, not the default.
+
+Three rules of thumb:
+
+- **Prefer questions to prescriptions.** "What releases this state if its holder
+  dies?" generalizes; "check whether this job runner's shutdown exception is
+  catchable" doesn't.
+  Questions provoke reasoning, assertions get pattern-matched.
+- **Growth is fine; misplaced growth isn't.** A genuinely new lens or phase earns
+  its space, and length is not the thing to minimize — a rule too terse to be
+  understood costs more than the lines it saves. Watch *where* growth lands
+  instead. `SKILL.md` ships to every fan-out subagent, five to eleven times per
+  review, so it should hold principles. `references/` loads on demand, so cases
+  there are close to free. The smell to act on is **four or more sibling bullets
+  under one lens**: that many near-duplicates almost always means a shared
+  principle is hiding in them, and the correctness lens reached seven before
+  anyone noticed.
+- **Check the corpus before adding.** `references/failure-modes.md` records the
+  cases that have actually bitten. Before proposing a rule, ask whether the
+  existing principles already catch its case — and whether the new rule would
+  catch anything else in there that they miss. A rule that fires on exactly one
+  recorded case, and only in hindsight, is a candidate for `references/` rather
+  than for a lens.
+
 ## 6. Report
 
 Output a compact report, most severe first:
@@ -391,11 +459,12 @@ Output a compact report, most severe first:
 ```
 Adversarial review — <N> files, scope: <staged+unstaged | branch vs <base>>
 Reviewers: <lenses run>   Candidates: <X>  →  Survived refutation: <Y>
+Mirrors: <example, or "nothing">   New parts: <the few that need a close read>
 
 BLOCK (n)
   • <file:line> — <claim>
       Scenario: <how it fails>
-      Why it survived: <what the skeptic could not refute>
+      Overturned by: <the one fact that would refute it, if someone found it>
       Severity <s> · Confidence <c> · Risk <r>
 
 CONSIDER (n)

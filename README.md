@@ -32,14 +32,17 @@ or just ask Claude to "adversarially review this diff before I commit".
 1. **Establishes scope.** Staged + unstaged changes, or — if the tree is clean —
    this branch against its detected base. Handles the merged-PR case by pinning
    the true merge-base, so a later hot-fix in the working tree can't mask the
-   bug the PR introduced.
-2. **Fans out parallel reviewers**, each with one lens:
-   - *Semantic correctness* — logic, state, races, queries, plus specific traps
-     that survive ordinary review: shared-projection blast radius, identifier
-     round-tripping, feature-flag **removal** as a live behavior change,
-     string-literal mangling in raw SQL/regex, silent parity gaps when a new
-     code path mirrors an old one, hard-coded labels that only *look* like they
-     match.
+   bug the PR introduced. It also names the existing example the diff copies,
+   if any, and the few new parts that need a close read.
+2. **Fans out parallel reviewers**, each with one lens. Every step of a
+   finding's failure scenario must cite a `file:line`, or the finding is
+   dropped before refutation.
+   - *Semantic correctness* — logic, state, races, queries, plus three
+     assumptions that survive ordinary review: that two values are the same
+     (a literal and a computed label, an id you sent and the id that came
+     back), that a new path passes everything the old path did, and that a
+     deleted guard, flag, or branch was holding nothing back.
+     `references/failure-modes.md` holds the worked cases behind each one.
    - *Security* — OWASP top-10, with injection findings judged against the
      target grammar's full escape set rather than "we already do it this way".
    - *Language convention* — idiom and safety issues in whatever languages the
@@ -52,10 +55,16 @@ or just ask Claude to "adversarially review this diff before I commit".
      hazards, query plans, backward compatibility for in-flight jobs and cached
      payloads, plus what to watch and how to roll back. Actively hunts
      cross-boundary callers that a symbol grep misses (URL path strings,
-     reflective dispatch, job names in config).
+     reflective dispatch, job names in config). Flags tests that depend on
+     things the repo doesn't control, such as a live vendor sandbox. For every
+     finding, it says whether the failure already happens on the base branch,
+     and scores only what the diff adds.
    - *Over-engineering* — the diff's best outcome is getting shorter.
 3. **Refutes everything.** Each finding gets a skeptic; borderline high-severity
-   findings get three, and survive only on a 2-of-3 vote. Crucially, the
+   findings get three, and survive only on a 2-of-3 vote. A skeptic sees the
+   claim and its cited facts, never the reviewer's argument, so it can't just
+   agree. Claims about ORM or framework behavior are settled by running code,
+   not by reading the library. Crucially, the
    **all-clears get refuted too** — a "no callers found" or "handled by the
    framework" must survive a skeptic searching by a *different modality* than
    the one that produced it. Missed bugs are at least as expensive as false
@@ -65,7 +74,9 @@ or just ask Claude to "adversarially review this diff before I commit".
    real but not yet reachable (`latent`), real but dependent on an operational
    fact you have to go check (`env/data-gated`), and whole PRs of not-yet-wired
    infrastructure (scored at would-be-reachable weight so design defects don't
-   get buried).
+   get buried). Severity rises as your control over the touched system falls:
+   your code, your infrastructure, a vendor's API, a customer's account. Each
+   surviving finding names the one fact that would overturn it.
 
 ## Configuring it for your project
 
