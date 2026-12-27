@@ -2,7 +2,9 @@
 name: adversarial-review
 description: >-
   Adversarial, multi-agent review of the current uncommitted diff before it is
-  committed. Spawns parallel reviewers (correctness, security/OWASP, language
+  committed. First pins down what the change was meant to do, and asks the user
+  if that isn't clear. Spawns parallel reviewers (intent, correctness,
+  security/OWASP, language
   and project-convention compliance, blast-radius/production-impact,
   over-engineering/complexity), then runs an adversarial refutation pass that
   tries to disprove each finding to filter false positives, and surfaces only
@@ -67,6 +69,41 @@ likely later hot-fix — and investigate it as a finding rather than accepting t
 current version as correct. Grep for callers and consumers at the PR's own
 base/head SHAs, never at a HEAD that may have moved on.
 
+### 1a. Establish the intent (before any reviewer runs)
+
+A diff can be free of bugs and still not do what was asked. Write down what the
+change was meant to achieve, so the intent reviewer in §2 can check it.
+
+Take the intent from the first of these that states it:
+
+1. The user's own request and later corrections in this session. A later
+   correction overrides an earlier request.
+2. A spec, plan or ticket the user pointed to or approved.
+3. The PR description, when reviewing a PR.
+
+**Never infer the intent from the diff**, or from commit messages or a PR
+description that an agent wrote from the diff: the code always matches a goal
+derived from it. Use those only to draft the question below.
+
+Write the intent as:
+
+- **Goal:** one sentence, in the user's terms.
+- **Outcomes:** 2–5 results that can each be checked as true or false, such as
+  "From the orders page, a person can download an invoice". One is enough for a
+  tiny change. "Improve the orders page" is not checkable.
+- **Out of scope:** anything the user ruled out or deferred.
+
+**If the intent is not explicitly clear, ask the user and wait for the answer
+before you start the review.** It is not clear when no source above states it,
+when two sources conflict, when the request can be read in ways that would
+change an outcome, or when you had to guess an outcome. Ask with
+AskUserQuestion where available, in one round: show your draft goal and
+outcomes, and ask only about the unclear parts. Do not run the other lenses in
+the meantime. If nobody can answer (an unattended run), stop and return the
+question as the result.
+
+If the intent is clear, do not ask. State it in the report and continue.
+
 ## 2. Fan out: parallel adversarial reviewers
 
 Spawn the following reviewers **in parallel** as subagents (Agent tool,
@@ -78,6 +115,25 @@ its own confidence (0.0–1.0). Every step of the scenario cites the `file:line`
 at the reviewed commit that makes it true. Drop a step that can't be cited, and
 the finding with it if the scenario no longer holds, before refutation.
 
+Give the intent from §1a to the intent reviewer only. The other reviewers judge
+the code without it, so "it was meant to do that" never excuses a defect.
+
+- **Intent reviewer** — did the change do what was asked? Mark each outcome from
+  §1a **met**, **partly met**, **not met**, or **not verifiable from code**, and
+  cite the code that proves it. Trace each outcome from the page or entry point
+  where a person starts, not from the function that implements it: a working
+  function that nothing reaches is not met. Then look for:
+  - **Unfinished work** — other callers, screens, seeds, fixtures, stored rows
+    or docs that the goal covers and the diff left as they were.
+  - **Unrequested changes** — behavior, copy or design the user didn't ask for
+    and the goal doesn't need. Necessary supporting work is not a finding.
+
+  Each partly met or not met outcome, and each unrequested change, is a
+  candidate finding. For missing work, replace `file:line` with the outcome and
+  the place where the work should be. Cite the entry point you traced from and
+  what you searched, so the citation rule above still holds. An outcome that
+  needs a running app is not verifiable from code: list it to check in the app,
+  don't guess.
 - **Semantic correctness reviewer** — logic errors, off-by-one, null/undefined and empty
   handling, error/exception paths, incorrect state transitions, race
   conditions, broken invariants, N+1 or wrong DB queries, mishandled
@@ -213,9 +269,9 @@ the finding with it if the scenario no longer holds, before refutation.
   verify the proposed replacement is behavior-preserving.
 
 Scale the number of reviewers to the diff: a tiny diff can use one combined
-reviewer; a large, security-sensitive, or high-blast-radius diff should get all
-six (and you may split a large diff by file group across several correctness
-reviewers).
+reviewer, plus the intent reviewer; a large, security-sensitive, or
+high-blast-radius diff should get all seven (and you may split a large diff by
+file group across several correctness reviewers).
 
 ### 2a. Over-engineering lens — vendored from ponytail-review
 
@@ -268,7 +324,7 @@ when the very next stacked PR is its first real consumer.
 
 ## 3. Adversarial refutation pass (the point of this skill)
 
-Collect all candidate findings and dedupe by `file:line` + claim. Then, for
+Collect all candidate findings and dedupe by `file:line` (or outcome) + claim. Then, for
 each candidate, spawn a **skeptic** subagent whose explicit job is to *refute*
 the finding — prove it is a false positive. Give the skeptic the claim and its
 cited facts only, never the reviewer's reasoning: a skeptic that reads the
@@ -321,8 +377,15 @@ to check specifically:
   Guarantees about *structure* (schema conformance, type validity, parse success)
   never imply guarantees about *content*. A lens that cleared the deletion on a
   different axis, such as injection safety, has not cleared it on data quality.
+- For **intent** findings: give the skeptic the intent from §1a. "There is no
+  line to point to" and "the diff didn't touch that" are **not** valid
+  refutations of missing work. Default-to-refuted does not apply here either:
+  the skeptic refutes a missing outcome only by citing the code that delivers
+  it, and an unrequested change only by citing the request or the outcome that
+  needs it.
 
-**Refute the negatives, not only the positives.** A false negative — a real bug
+**Refute the negatives, not only the positives.** A **met** verdict on an outcome
+is an all-clear too, so it gets a skeptic like the others below. A false negative — a real bug
 the reviewers missed or waved off — is at least as costly as a false positive, and
 this skill's biggest historical misses were all-clears, not over-eager findings.
 So also spawn a skeptic against every **all-clear**: a lens's "verified clean",
@@ -351,6 +414,7 @@ not the reviewer's original). Risk therefore ranges 0–5. Bucket:
 - **BLOCK (high risk)** — `risk ≥ 3.5` (e.g. severity 4–5 held at high
   confidence), or any confirmed, currently-reachable security/authz/PII issue
   regardless of score. These should stop a commit.
+  An outcome that is confirmed **not met** also goes here, regardless of score.
 - **CONSIDER (medium)** — `2.0 ≤ risk < 3.5`.
 - **NOTE (low)** — `risk < 2.0`. Summarize as a count; list only if asked.
 
@@ -461,8 +525,12 @@ Adversarial review — <N> files, scope: <staged+unstaged | branch vs <base>>
 Reviewers: <lenses run>   Candidates: <X>  →  Survived refutation: <Y>
 Mirrors: <example, or "nothing">   New parts: <the few that need a close read>
 
+INTENT — <goal>  (source: <request | spec path | PR description | user's answer>)
+  • <outcome> — <met | partly met | not met | not verifiable from code>: <evidence>
+  • Unrequested: <surviving changes nobody asked for, or omit>
+
 BLOCK (n)
-  • <file:line> — <claim>
+  • <file:line, or outcome for missing work> — <claim>
       Scenario: <how it fails>
       Overturned by: <the one fact that would refute it, if someone found it>
       Severity <s> · Confidence <c> · Risk <r>
@@ -483,7 +551,8 @@ OVER-ENGINEERING (surviving cuts, ponytail format)
 ```
 
 Close with a one-line verdict: either **"No blocking issues — safe to commit"**
-or **"<n> blocking issue(s) — recommend fixing before commit."** Do not commit
+or **"<n> blocking issue(s) — recommend fixing before commit."** If any outcome
+is not verifiable from code, add **"Check in the app: <outcomes>."** Do not commit
 or bypass any git hook on the user's behalf; leave the decision to them. If the
 user asks, offer to fix the surviving findings.
 

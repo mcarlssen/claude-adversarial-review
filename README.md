@@ -34,9 +34,17 @@ or just ask Claude to "adversarially review this diff before I commit".
    the true merge-base, so a later hot-fix in the working tree can't mask the
    bug the PR introduced. It also names the existing example the diff copies,
    if any, and the few new parts that need a close read.
-2. **Fans out parallel reviewers**, each with one lens. Every step of a
+2. **Establishes intent.** Writes down the goal and a few checkable outcomes,
+   taken from your request, a spec you approved, or the PR description, and
+   never from the diff. If the intent isn't clear, it asks you before any
+   reviewer runs.
+3. **Fans out parallel reviewers**, each with one lens. Every step of a
    finding's failure scenario must cite a `file:line`, or the finding is
    dropped before refutation.
+   - *Intent* — did the change do what was asked? Marks each outcome met, partly
+     met, not met, or not verifiable from code, and reports unfinished work and
+     changes nobody asked for. The other lenses don't see the intent, so "it was
+     meant to do that" never excuses a defect.
    - *Semantic correctness* — logic, state, races, queries, plus three
      assumptions that survive ordinary review: that two values are the same
      (a literal and a computed label, an id you sent and the id that came
@@ -60,7 +68,7 @@ or just ask Claude to "adversarially review this diff before I commit".
      finding, it says whether the failure already happens on the base branch,
      and scores only what the diff adds.
    - *Over-engineering* — the diff's best outcome is getting shorter.
-3. **Refutes everything.** Each finding gets a skeptic; borderline high-severity
+4. **Refutes everything.** Each finding gets a skeptic; borderline high-severity
    findings get three, and survive only on a 2-of-3 vote. A skeptic sees the
    claim and its cited facts, never the reviewer's argument, so it can't just
    agree. Claims about ORM or framework behavior are settled by running code,
@@ -69,7 +77,7 @@ or just ask Claude to "adversarially review this diff before I commit".
    framework" must survive a skeptic searching by a *different modality* than
    the one that produced it. Missed bugs are at least as expensive as false
    positives.
-4. **Scores and thresholds.** `risk = severity × post-refutation confidence`,
+5. **Scores and thresholds.** `risk = severity × post-refutation confidence`,
    bucketed BLOCK / CONSIDER / NOTE, with explicit handling for defects that are
    real but not yet reachable (`latent`), real but dependent on an operational
    fact you have to go check (`env/data-gated`), and whole PRs of not-yet-wired
@@ -95,7 +103,7 @@ Two things are worth tuning if you fork it:
 
 ## Cost
 
-It spawns a lot of subagents — six reviewers plus a skeptic per finding, and up
+It spawns a lot of subagents — seven reviewers plus a skeptic per finding, and up
 to three on borderline ones. That's the tradeoff for the signal-to-noise ratio.
 The skill scales reviewer count down for small diffs, but a large,
 security-sensitive diff is genuinely expensive. Use it before you commit
